@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Mahjong Memory</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(ellipse at top, #245943, #102d26 75%);
+      color: #fff7e6;
+      font: 1.2rem/1.5 system-ui, sans-serif;
+    }
+    main { width: min(100% - 2rem, 42rem); margin: auto; padding: 2rem 0 3rem; }
+    a { color: #f4d295; }
+    nav { display: flex; flex-wrap: wrap; gap: .5rem 1.25rem; }
+    h1 { margin: 1.75rem 0 .25rem; font: 700 clamp(2.75rem, 9vw, 4.75rem)/1 Georgia, serif; }
+    header p { margin: .75rem 0 1.5rem; }
+    .table {
+      padding: clamp(.65rem, 4vw, 1.75rem);
+      border: 1px solid #9e8657;
+      border-radius: 1.2rem;
+      background: #173e32;
+      box-shadow: 0 1rem 2rem #081e1870;
+    }
+    .scores { display: grid; grid-template-columns: repeat(3, 1fr); margin: 0 0 1.2rem; text-align: center; }
+    .scores dt { color: #f4d295; font-size: 1rem; }
+    .scores dd { margin: 0; font-size: 1.7rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    #board { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: clamp(.35rem, 2vw, .8rem); }
+    button { font: inherit; cursor: pointer; }
+    button:focus-visible, a:focus-visible { outline: 3px solid #ffe192; outline-offset: 3px; }
+    .tile {
+      display: grid;
+      place-content: center;
+      justify-items: center;
+      min-height: 64px;
+      aspect-ratio: .75;
+      padding: 0;
+      border: 1px solid #fff4d2;
+      border-radius: .55rem;
+      box-shadow: 0 .25rem 0 #bfa77c;
+      background: #f8eacc;
+      color: #204636;
+    }
+    .tile[data-state="hidden"] {
+      background: repeating-linear-gradient(45deg, #842b37 0 5px, #913542 5px 10px);
+      color: #ffe4aa;
+    }
+    .tile:enabled:hover { transform: translateY(-2px); }
+    .tile[data-state="matched"] { background: #c8e2bf; color: #1a422c; box-shadow: 0 .25rem 0 #83a784; cursor: default; }
+    .symbol { font: 700 clamp(1.5rem, 6vw, 3rem)/1.15 Georgia, serif; }
+    .tile-name { font-size: clamp(.8rem, 2.4vw, 1rem); font-weight: 700; }
+    @media (max-width: 440px) {
+      #board { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .tile { aspect-ratio: auto; min-height: 4.5rem; }
+    }
+    #status { min-height: 3em; margin: 1rem 0 .5rem; }
+    #restart { padding: .55rem 1rem; border: 0; border-radius: .4rem; background: #f4d295; color: #20382d; font-weight: 700; }
+    #restart:hover { background: #ffe2ad; }
+  </style>
+</head>
+<body>
+  <main>
+    <nav aria-label="Site navigation">
+      <a href="index.html">Professional Website</a>
+      <a href="blank.html">The World of Mahjong</a>
+    </nav>
+    <header>
+      <h1>Mahjong Memory</h1>
+      <p>Flip two tiles per try and match all five pairs. A perfect round takes five tries.</p>
+    </header>
+    <section class="table" aria-label="Mahjong matching game">
+      <dl class="scores">
+        <div><dt>Tries</dt><dd id="tries">0</dd></div>
+        <div><dt>Pairs</dt><dd id="pairs">0 / 5</dd></div>
+        <div><dt>Best round</dt><dd id="best">—</dd></div>
+      </dl>
+      <div id="board" role="group" aria-label="Ten Mahjong tiles"></div>
+      <p id="status" role="status"></p>
+      <button id="restart" type="button">New deal</button>
+    </section>
+  </main>
+  <script>
+    const tileTypes = [
+      { symbol: '●', name: '1 Dot' }, { symbol: '●●', name: '2 Dots' },
+      { symbol: '竹', name: 'Bamboo' }, { symbol: '萬', name: 'Character' },
+      { symbol: '東', name: 'East' }, { symbol: '南', name: 'South' },
+      { symbol: '西', name: 'West' }, { symbol: '北', name: 'North' },
+      { symbol: '中', name: 'Red' }, { symbol: '發', name: 'Green' },
+      { symbol: '▣', name: 'White' }
+    ];
+    const pairCount = 5;
+    const board = document.querySelector('#board');
+    const triesDisplay = document.querySelector('#tries');
+    const pairsDisplay = document.querySelector('#pairs');
+    const bestDisplay = document.querySelector('#best');
+    const status = document.querySelector('#status');
+    const restart = document.querySelector('#restart');
+    const bestKey = 'mahjong-memory-best';
+    let best = Infinity;
+    try {
+      const saved = Number(localStorage.getItem(bestKey));
+      if (Number.isInteger(saved) && saved >= pairCount) best = saved;
+    } catch {
+      // Keep the best score for this visit if browser storage is unavailable.
+    }
+    let firstTile;
+    let mismatchTimer;
+    let tries;
+    let pairs;
+
+    function shuffle(items) {
+      const shuffled = [...items];
+      for (let index = shuffled.length - 1; index > 0; index--) {
+        const other = Math.floor(Math.random() * (index + 1));
+        [shuffled[index], shuffled[other]] = [shuffled[other], shuffled[index]];
+      }
+      return shuffled;
+    }
+
+    function showTile(tile, state) {
+      const faceDown = state === 'hidden';
+      tile.button.dataset.state = state;
+      tile.button.setAttribute('aria-label', `Tile ${tile.position}, ${faceDown ? 'face down' : tile.type.name}${state === 'matched' ? ', matched' : ''}`);
+      tile.symbol.textContent = faceDown ? '◆' : tile.type.symbol;
+      tile.name.textContent = faceDown ? '' : tile.type.name;
+    }
+
+    function updateScores() {
+      triesDisplay.textContent = tries;
+      pairsDisplay.textContent = `${pairs} / ${pairCount}`;
+      bestDisplay.textContent = Number.isFinite(best) ? best : '—';
+    }
+
+    function flip(tile) {
+      if (mismatchTimer !== null || tile.button.dataset.state !== 'hidden') return;
+      showTile(tile, 'revealed');
+      if (!firstTile) {
+        firstTile = tile;
+        status.textContent = `${tile.type.name}. Choose a second tile.`;
+        return;
+      }
+
+      const previous = firstTile;
+      firstTile = null;
+      tries++;
+      if (previous.type === tile.type) {
+        pairs++;
+        for (const match of [previous, tile]) {
+          showTile(match, 'matched');
+          match.button.disabled = true;
+        }
+        (board.querySelector('button:enabled') || restart).focus();
+        status.textContent = `Matched ${tile.type.name}. Choose another pair.`;
+        if (pairs === pairCount) {
+          const personalBest = tries < best;
+          if (personalBest) {
+            best = tries;
+            try { localStorage.setItem(bestKey, String(best)); } catch { /* Score remains available this visit. */ }
+          }
+          status.textContent = `All five pairs in ${tries} tries!${tries === pairCount ? ' Perfect round.' : personalBest ? ' New personal best.' : ''}`;
+        }
+      } else {
+        status.textContent = `${previous.type.name} and ${tile.type.name} don’t match.`;
+        mismatchTimer = setTimeout(() => {
+          showTile(previous, 'hidden');
+          showTile(tile, 'hidden');
+          mismatchTimer = null;
+          status.textContent = 'Choose two tiles to try again.';
+        }, 1050);
+      }
+      updateScores();
+    }
+
+    function deal() {
+      clearTimeout(mismatchTimer);
+      mismatchTimer = null;
+      firstTile = null;
+      tries = 0;
+      pairs = 0;
+      const chosen = shuffle(tileTypes).slice(0, pairCount);
+      const buttons = shuffle([...chosen, ...chosen]).map((type, index) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'tile';
+        const symbol = document.createElement('span');
+        symbol.className = 'symbol';
+        const name = document.createElement('span');
+        name.className = 'tile-name';
+        button.append(symbol, name);
+        const tile = { button, symbol, name, type, position: index + 1 };
+        showTile(tile, 'hidden');
+        button.addEventListener('click', () => flip(tile));
+        return button;
+      });
+      board.replaceChildren(...buttons);
+      status.textContent = 'Choose a tile to start.';
+      updateScores();
+    }
+
+    restart.addEventListener('click', () => {
+      deal();
+      board.firstElementChild.focus();
+    });
+    deal();
+  </script>
+</body>
+</html>
